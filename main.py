@@ -36,17 +36,17 @@ model_lock = asyncio.Lock()  # 🔒 防止并发推理导致显存爆炸
 async def startup_event():
     """启动时一次性加载模型，利用系统内存压缩机制"""
     global processor, model
-    
+
     print(f"🚀 正在初始化... (Device: {device})")
     start_time = time.time()
-    
+
     # 路径判断
     model_path = (
         LOCAL_MODEL_PATH
         if os.path.exists(LOCAL_MODEL_PATH) and os.listdir(LOCAL_MODEL_PATH)
         else MODEL_TAG
     )
-    
+
     try:
         processor = NougatProcessor.from_pretrained(model_path, use_fast=False)
         model = VisionEncoderDecoderModel.from_pretrained(
@@ -56,15 +56,14 @@ async def startup_event():
             device_map=device,
         )
         model.eval()
-        
+
         # 🌟 首次加载后强制整理一次内存，减少碎片
         gc.collect()
         if torch.backends.mps.is_available():
             torch.mps.empty_cache()
-            
+
         print(f"✅ 模型加载完毕 ({MODEL_TAG})，耗时: {time.time() - start_time:.2f}s")
-        print("💡 提示：闲置时 macOS 会自动压缩内存占用，无需手动释放。")
-        
+
     except Exception as e:
         print(f"❌ 加载失败: {e}")
         raise e
@@ -74,12 +73,12 @@ def process_image_sync(image: Image.Image) -> str:
     """同步推理逻辑，将被放入线程池执行"""
     if image.mode != "RGB":
         image = image.convert("RGB")
-    
+
     # 预处理
     pixel_values = processor(
         image, return_tensors="pt", do_crop_margin=False, do_thumbnail=True
     ).pixel_values.to(device, dtype=dtype)
-    
+
     # 推理
     with torch.inference_mode():
         outputs = model.generate(
@@ -95,11 +94,11 @@ def process_image_sync(image: Image.Image) -> str:
 
     # 解码
     text = processor.batch_decode(outputs.sequences, skip_special_tokens=True)[0]
-    
+
     # 后处理
     text = re.sub(r"\\\((.+?)\\\)", r"$\1$", text)
     text = re.sub(r"\\\[(.+?)\\\]", r"$$\n\1\n$$", text)
-    
+
     return text
 
 
@@ -118,7 +117,7 @@ class Message(BaseModel):
 
 
 class ChatCompletionRequest(BaseModel):
-    model: str = "nougat-small"  # 更新默认值
+    model: str = "nougat-base"  # 更新默认值
     messages: List[Message]
     max_tokens: Optional[int] = MAX_LENGTH
     temperature: Optional[float] = 0.0
@@ -222,7 +221,7 @@ async def ocr_typst_endpoint(file: UploadFile = File(...)):
         # 🔒 加锁执行推理
         async with model_lock:
             markdown_text = await asyncio.to_thread(process_image_sync, image)
-        
+
         typst_text = convert_to_typst(markdown_text)
 
         return JSONResponse(

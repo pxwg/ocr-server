@@ -1,0 +1,16 @@
+[project]
+name = "nougat"
+version = "0.1.0"
+description = "Nougat OCR API Server with OpenAI-compatible interface"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.104.0",
+    "uvicorn>=0.24.0",
+    "python-multipart>=0.0.6",
+    "pillow>=10.0.0",
+    "transformers>=4.35.0",
+    "torch>=2.1.0",
+    "requests>=2.31.0",
+    "accelerate>=0.25.0",
+]

@@ -13,6 +13,7 @@ import io
 import uvicorn
 import asyncio
 import gc
+import pypandoc
 
 # --- 配置部分 ---
 # 使用 small 版本以节省约 30% 显存
@@ -140,6 +141,13 @@ class ModelManager:
 
             return generated_text
 
+    def convert_to_typst(self, markdown_text: str) -> str:
+        """使用 pandoc 将 Markdown 转换为 Typst"""
+        try:
+            return pypandoc.convert_text(markdown_text, "typst", format="markdown")
+        except RuntimeError as exc:
+            raise RuntimeError(f"Pandoc conversion failed: {exc}") from exc
+
 
 # 全局管理器实例
 model_manager = None
@@ -243,6 +251,28 @@ async def ocr_endpoint(file: UploadFile = File(...)):
             content={
                 "success": True,
                 "text": result_text,
+                "inference_time": f"{time.time() - start_time:.2f}s",
+            }
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/v1/ocr/typst")
+async def ocr_typst_endpoint(file: UploadFile = File(...)):
+    try:
+        start_time = time.time()
+        image_data = await file.read()
+        image = Image.open(io.BytesIO(image_data))
+
+        markdown_text = await model_manager.process_image(image)
+        typst_text = model_manager.convert_to_typst(markdown_text)
+
+        return JSONResponse(
+            content={
+                "success": True,
+                "text": typst_text,
+                "format": "typst",
                 "inference_time": f"{time.time() - start_time:.2f}s",
             }
         )

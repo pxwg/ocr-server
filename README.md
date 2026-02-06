@@ -8,18 +8,38 @@
 
 - ✅ OpenAI 兼容的 `/v1/chat/completions` 接口
 - ✅ 简单的 `/v1/ocr` 文件上传接口
+- ✅ `/v1/ocr/typst` Typst 格式输出接口
 - ✅ 支持 Apple Silicon (MPS) 加速
 - ✅ 自动下载并缓存模型
 - ✅ LaTeX 公式识别和格式化
+- ✅ 智能内存管理（闲置自动卸载模型）
 
 ## 安装依赖
 
+### 1. 安装 Pandoc（用于 Typst 转换）
+
+```bash
+# macOS
+brew install pandoc
+
+# Linux (Ubuntu/Debian)
+sudo apt-get install pandoc
+
+# Linux (Fedora)
+sudo dnf install pandoc
+```
+
+### 2. 安装 Python 依赖
+
 ```bash
 # 使用 uv (推荐)
-uv pip install fastapi uvicorn python-multipart pillow transformers torch
+uv sync
+
+# 或手动安装
+uv add fastapi uvicorn python-multipart pillow transformers torch pypandoc
 
 # 或使用 pip
-pip install fastapi uvicorn python-multipart pillow transformers torch
+pip install fastapi uvicorn python-multipart pillow transformers torch pypandoc
 ```
 
 ## 启动服务
@@ -67,12 +87,12 @@ result = response.json()
 print(result["choices"][0]["message"]["content"])
 ```
 
-### 2. 简单文件上传
+### 2. 简单文件上传（Markdown 格式）
 
 ```python
 import requests
 
-# 直接上传文件
+# 直接上传文件，获取 Markdown 格式
 with open("image.png", "rb") as f:
     response = requests.post("http://localhost:8000/v1/ocr", files={"file": f})
 
@@ -80,7 +100,21 @@ result = response.json()
 print(result["text"])
 ```
 
-### 3. 使用 curl
+### 3. Typst 格式输出
+
+```python
+import requests
+
+# 上传文件，获取 Typst 格式
+with open("image.png", "rb") as f:
+    response = requests.post("http://localhost:8000/v1/ocr/typst", files={"file": f})
+
+result = response.json()
+print(result["text"])  # Typst 格式的文本
+print(result["format"])  # "typst"
+```
+
+### 4. 使用 curl
 
 ```bash
 # OpenAI 格式
@@ -91,17 +125,21 @@ curl -X POST http://localhost:8000/v1/chat/completions \
     "messages": [{"role": "user", "content": [...]}]
   }'
 
-# 文件上传
+# 文件上传（Markdown）
 curl -X POST http://localhost:8000/v1/ocr \
+  -F "file=@image.png"
+
+# 文件上传（Typst）
+curl -X POST http://localhost:8000/v1/ocr/typst \
   -F "file=@image.png"
 ```
 
 ## API 端点
 
-- `GET /` - 服务信息
-- `GET /health` - 健康检查
-- `POST /v1/chat/completions` - OpenAI 兼容接口
-- `POST /v1/ocr` - 简单 OCR 接口
+- `GET /health` - 健康检查（包含模型加载状态）
+- `POST /v1/chat/completions` - OpenAI 兼容接口（返回 Markdown）
+- `POST /v1/ocr` - 简单 OCR 接口（返回 Markdown）
+- `POST /v1/ocr/typst` - OCR 接口（返回 Typst 格式）
 
 ## 配置
 
@@ -109,10 +147,25 @@ curl -X POST http://localhost:8000/v1/ocr \
 
 ```python
 MODEL_TAG = "facebook/nougat-base"  # HuggingFace 模型标签
+# 可选: "facebook/nougat-small" (更省内存)
+
 LOCAL_MODEL_PATH = "./nougat_weights"  # 本地模型缓存路径
 HOST = "0.0.0.0"  # 监听地址
 PORT = 8000  # 端口
+IDLE_TIMEOUT = 300  # 闲置超时（秒），自动卸载模型释放内存
+MAX_LENGTH = 3584  # 序列长度限制
 ```
+
+## 内存优化
+
+服务采用智能内存管理策略：
+
+- **按需加载**: 启动时不加载模型，仅在首次请求时加载
+- **自动卸载**: 闲置 5 分钟后自动卸载模型，释放内存
+- **MPS 加速**: 自动使用 Apple Silicon 的 MPS 加速
+- **bfloat16 精度**: 使用半精度浮点节省约 50% 显存
+
+平时服务仅占用约 200MB 内存，推理时占用约 2-3GB（取决于模型大小）。
 
 ## 示例代码
 

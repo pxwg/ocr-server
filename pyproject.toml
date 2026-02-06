@@ -13,4 +13,5 @@ dependencies = [
     "torch>=2.1.0",
     "requests>=2.31.0",
     "accelerate>=0.25.0",
+    "pypandoc>=1.16.2",
 ]

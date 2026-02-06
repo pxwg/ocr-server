@@ -22,47 +22,72 @@ HOST = "0.0.0.0"
 PORT = 8000
 MAX_LENGTH = 3584
 
-app = FastAPI(title="Nougat OCR API (Stable)", version="1.2.0")
+app = FastAPI(title="Nougat OCR API (Offline Support)", version="1.2.1")
 
 # --- 全局模型变量 ---
 processor = None
 model = None
-device = "mps"
-dtype = torch.bfloat16
-model_lock = asyncio.Lock()  # 🔒 防止并发推理导致显存爆炸
+if torch.backends.mps.is_available():
+    device = "mps"
+elif torch.cuda.is_available():
+    device = "cuda"
+else:
+    device = "cpu"
+
+dtype = torch.bfloat16 if device != "cpu" else torch.float32
+model_lock = asyncio.Lock()  # 🔒 防止并发推理导致内存/显存崩溃
 
 
 @app.on_event("startup")
 async def startup_event():
-    """启动时一次性加载模型，利用系统内存压缩机制"""
+    """启动时初始化模型：优先本地加载，若无则下载并持久化保存"""
     global processor, model
 
-    print(f"🚀 正在初始化... (Device: {device})")
+    print(f"🚀 正在初始化... (Device: {device}, Dtype: {dtype})")
     start_time = time.time()
 
-    # 路径判断
-    model_path = (
-        LOCAL_MODEL_PATH
-        if os.path.exists(LOCAL_MODEL_PATH) and os.listdir(LOCAL_MODEL_PATH)
-        else MODEL_TAG
+    # 检查本地目录是否存在且不为空（简单判断是否有 config.json）
+    is_local_available = os.path.exists(LOCAL_MODEL_PATH) and os.path.exists(
+        os.path.join(LOCAL_MODEL_PATH, "config.json")
     )
 
     try:
-        processor = NougatProcessor.from_pretrained(model_path, use_fast=False)
-        model = VisionEncoderDecoderModel.from_pretrained(
-            model_path,
-            torch_dtype=dtype,
-            low_cpu_mem_usage=True,
-            device_map=device,
-        )
+        if is_local_available:
+            print(f"📦 检测到本地权重，正在从 {LOCAL_MODEL_PATH} 离线加载...")
+            # local_files_only=True 强制不联网检查
+            processor = NougatProcessor.from_pretrained(
+                LOCAL_MODEL_PATH, use_fast=False, local_files_only=True
+            )
+            model = VisionEncoderDecoderModel.from_pretrained(
+                LOCAL_MODEL_PATH,
+                torch_dtype=dtype,
+                low_cpu_mem_usage=True,
+                device_map=device,
+                local_files_only=True,
+            )
+        else:
+            print(f"🌐 本地未发现模型，正在从 HuggingFace 下载 {MODEL_TAG}...")
+            # 第一次运行，联网下载
+            processor = NougatProcessor.from_pretrained(MODEL_TAG, use_fast=False)
+            model = VisionEncoderDecoderModel.from_pretrained(
+                MODEL_TAG, torch_dtype=dtype, low_cpu_mem_usage=True, device_map=device
+            )
+
+            # 下载完成后立即保存到本地，以便下次离线使用
+            print(f"💾 正在将模型持久化保存至 {LOCAL_MODEL_PATH}...")
+            os.makedirs(LOCAL_MODEL_PATH, exist_ok=True)
+            model.save_pretrained(LOCAL_MODEL_PATH)
+            processor.save_pretrained(LOCAL_MODEL_PATH)
+            print("✅ 模型已本地化，下次启动将无需网络。")
+
         model.eval()
-
-        # 🌟 首次加载后强制整理一次内存，减少碎片
         gc.collect()
-        if torch.backends.mps.is_available():
+        if device == "mps":
             torch.mps.empty_cache()
+        elif device == "cuda":
+            torch.cuda.empty_cache()
 
-        print(f"✅ 模型加载完毕 ({MODEL_TAG})，耗时: {time.time() - start_time:.2f}s")
+        print(f"✨ 加载完毕，总耗时: {time.time() - start_time:.2f}s")
 
     except Exception as e:
         print(f"❌ 加载失败: {e}")
@@ -70,16 +95,14 @@ async def startup_event():
 
 
 def process_image_sync(image: Image.Image) -> str:
-    """同步推理逻辑，将被放入线程池执行"""
+    """同步推理逻辑"""
     if image.mode != "RGB":
         image = image.convert("RGB")
 
-    # 预处理
     pixel_values = processor(
         image, return_tensors="pt", do_crop_margin=False, do_thumbnail=True
     ).pixel_values.to(device, dtype=dtype)
 
-    # 推理
     with torch.inference_mode():
         outputs = model.generate(
             pixel_values,
@@ -92,32 +115,29 @@ def process_image_sync(image: Image.Image) -> str:
             use_cache=True,
         )
 
-    # 解码
     text = processor.batch_decode(outputs.sequences, skip_special_tokens=True)[0]
-
-    # 后处理
+    # 处理 LaTeX 格式
     text = re.sub(r"\\\((.+?)\\\)", r"$\1$", text)
     text = re.sub(r"\\\[(.+?)\\\]", r"$$\n\1\n$$", text)
-
     return text
 
 
 def convert_to_typst(markdown_text: str) -> str:
-    """使用 pandoc 将 Markdown 转换为 Typst"""
+    """Pandoc 转换"""
     try:
         return pypandoc.convert_text(markdown_text, "typst", format="markdown")
     except RuntimeError as exc:
-        raise RuntimeError(f"Pandoc conversion failed: {exc}") from exc
+        raise RuntimeError(f"Pandoc 转换失败，请检查系统是否安装了 pandoc: {exc}")
 
 
-# --- 数据模型保持不变 ---
+# --- OpenAI 兼容协议数据模型 ---
 class Message(BaseModel):
     role: str
     content: Union[str, List[dict]]
 
 
 class ChatCompletionRequest(BaseModel):
-    model: str = "nougat-base"  # 更新默认值
+    model: str = "nougat-base"
     messages: List[Message]
     max_tokens: Optional[int] = MAX_LENGTH
     temperature: Optional[float] = 0.0
@@ -137,8 +157,6 @@ class ChatCompletionResponse(BaseModel):
 async def chat_completions(request: ChatCompletionRequest):
     try:
         start_time = time.time()
-
-        # 提取图片
         image = None
         for message in request.messages:
             if isinstance(message.content, list):
@@ -158,14 +176,12 @@ async def chat_completions(request: ChatCompletionRequest):
                 break
 
         if not image:
-            raise HTTPException(status_code=400, detail="未找到图片")
+            raise HTTPException(status_code=400, detail="未在请求中找到 base64 图片")
 
-        # 🔒 加锁执行推理，防止并发
         async with model_lock:
             result_text = await asyncio.to_thread(process_image_sync, image)
 
         inference_time = time.time() - start_time
-
         return ChatCompletionResponse(
             id=f"chatcmpl-{int(time.time() * 1000)}",
             created=int(time.time()),
@@ -185,7 +201,6 @@ async def chat_completions(request: ChatCompletionRequest):
             },
         )
     except Exception as e:
-        print(f"Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -196,7 +211,6 @@ async def ocr_endpoint(file: UploadFile = File(...)):
         image_data = await file.read()
         image = Image.open(io.BytesIO(image_data))
 
-        # 🔒 加锁执行推理
         async with model_lock:
             result_text = await asyncio.to_thread(process_image_sync, image)
 
@@ -218,7 +232,6 @@ async def ocr_typst_endpoint(file: UploadFile = File(...)):
         image_data = await file.read()
         image = Image.open(io.BytesIO(image_data))
 
-        # 🔒 加锁执行推理
         async with model_lock:
             markdown_text = await asyncio.to_thread(process_image_sync, image)
 
@@ -238,7 +251,12 @@ async def ocr_typst_endpoint(file: UploadFile = File(...)):
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ready", "model": MODEL_TAG, "model_loaded": model is not None}
+    return {
+        "status": "ready",
+        "model": MODEL_TAG,
+        "model_loaded": model is not None,
+        "offline_mode": os.path.exists(LOCAL_MODEL_PATH),
+    }
 
 
 if __name__ == "__main__":

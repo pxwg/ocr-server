@@ -12,7 +12,6 @@
 - ✅ 支持 Apple Silicon (MPS) 加速
 - ✅ 自动下载并缓存模型
 - ✅ LaTeX 公式识别和格式化
-- ✅ 智能内存管理（闲置自动卸载模型）
 
 ## 安装依赖
 
@@ -147,7 +146,7 @@ curl -X POST http://localhost:8000/v1/ocr/typst \
 
 ```python
 MODEL_TAG = "facebook/nougat-base"  # HuggingFace 模型标签
-# 可选: "facebook/nougat-small" (更省内存)
+# 可选："facebook/nougat-small" (更省内存)
 
 LOCAL_MODEL_PATH = "./nougat_weights"  # 本地模型缓存路径
 HOST = "0.0.0.0"  # 监听地址
@@ -160,12 +159,8 @@ MAX_LENGTH = 3584  # 序列长度限制
 
 服务采用智能内存管理策略：
 
-- **按需加载**: 启动时不加载模型，仅在首次请求时加载
-- **自动卸载**: 闲置 5 分钟后自动卸载模型，释放内存
 - **MPS 加速**: 自动使用 Apple Silicon 的 MPS 加速
 - **bfloat16 精度**: 使用半精度浮点节省约 50% 显存
-
-平时服务仅占用约 200MB 内存，推理时占用约 2-3GB（取决于模型大小）。
 
 ## 示例代码
 
